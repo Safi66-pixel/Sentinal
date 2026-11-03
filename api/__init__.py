@@ -1,0 +1,1 @@
+"""SENTINEL FastAPI application package."""

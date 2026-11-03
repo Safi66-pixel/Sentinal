@@ -1,0 +1,14 @@
+[project]
+name = "sentinel"
+version = "0.1.0"
+description = "Distributed system monitoring and anomaly detection platform"
+requires-python = ">=3.12,<3.13"
+dependencies = ["psutil>=7.0,<8", "confluent-kafka>=2.12,<3", "pandas>=2.3,<3", "numpy>=2.3,<3", "pyarrow>=21,<22", "pyspark==4.0.1", "scikit-learn>=1.7,<2", "torch>=2.7,<3", "fastapi>=0.116,<1", "uvicorn>=0.35,<1", "streamlit>=1.48,<2", "httpx>=0.28,<1"]
+
+[project.optional-dependencies]
+dev = ["pytest>=8.3,<9"]
+
+[tool.pytest.ini_options]
+addopts = "-q"
+pythonpath = ["."]
+testpaths = ["tests/unit"]
