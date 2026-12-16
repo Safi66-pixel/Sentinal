@@ -24,7 +24,7 @@ FEATURES = (
 )
 
 
-def train_autoencoder(input_path: str, output_dir: str = "models/artifacts") -> dict:
+def train_autoencoder(input_path: str, output_dir: str = "models/artifacts", epochs: int = 100, patience: int = 10) -> dict:
     input_location = Path(input_path)
     if input_location.is_dir():
         files = sorted(input_location.glob("*.parquet"))
@@ -47,19 +47,52 @@ def train_autoencoder(input_path: str, output_dir: str = "models/artifacts") -> 
 
     torch.manual_seed(42)
     model = FeedForwardAutoencoder(len(FEATURES))
-    optimizer = torch.optim.Adam(model.parameters(), lr=0.002, weight_decay=1e-5)
+    optimizer = torch.optim.Adam(model.parameters(), lr=0.001, weight_decay=1e-5)
     loss_function = torch.nn.MSELoss()
+
     train_tensor = torch.from_numpy(train_scaled.astype(np.float32))
+    validation_tensor = torch.from_numpy(validation_scaled.astype(np.float32))
+
+    best_validation_loss = float("inf")
+    epochs_no_improve = 0
 
     started = time.monotonic()
     model.train()
-    for _ in range(20):
+    for epoch in range(1, epochs + 1):
         optimizer.zero_grad()
         reconstructed = model(train_tensor)
         loss = loss_function(reconstructed, train_tensor)
         loss.backward()
         optimizer.step()
+
+        # Validate every epoch
+        model.eval()
+        with torch.no_grad():
+            val_reconstructed = model(validation_tensor)
+            val_loss = loss_function(val_reconstructed, validation_tensor).item()
+
+        model.train()
+
+        if val_loss < best_validation_loss:
+            best_validation_loss = val_loss
+            epochs_no_improve = 0
+            # Save best model
+            destination = Path(output_dir)
+            destination.mkdir(parents=True, exist_ok=True)
+            model_id = str(uuid.uuid4())
+            model_path = destination / "autoencoder.pt"
+            torch.save(model.state_dict(), model_path)
+        else:
+            epochs_no_improve += 1
+            if epochs_no_improve >= patience:
+                print(f"Early stopping at epoch {epoch}")
+                break
+
     training_seconds = time.monotonic() - started
+
+    # Load best model for evaluation
+    model.load_state_dict(torch.load(destination / "autoencoder.pt", weights_only=True))
+    model.eval()
 
     validation_errors = reconstruction_errors(model, validation_scaled)
     test_errors = reconstruction_errors(model, test_scaled)

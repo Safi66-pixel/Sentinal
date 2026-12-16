@@ -850,6 +850,7 @@ def live_alerts() -> None:
 def live_pipeline() -> None:
     pipeline = get_json("/pipeline/status")
     model = get_json("/model/status")
+    dl_model = get_json("/model/dl-status")
 
     st.markdown(
         """
@@ -862,7 +863,7 @@ def live_pipeline() -> None:
         """,
         unsafe_allow_html=True,
     )
-    col1, col2 = st.columns(2)
+    col1, col2, col3 = st.columns(3)
     with col1:
         collector_active = isinstance(pipeline, dict) and pipeline.get("collector")
         st.markdown(status_pill("Collector", collector_active), unsafe_allow_html=True)
@@ -873,6 +874,11 @@ def live_pipeline() -> None:
         st.markdown(status_pill("Anomaly Model", model_trained), unsafe_allow_html=True)
         if isinstance(model, dict):
             st.caption(model.get("status", "not_trained").replace("_", " ").title())
+    with col3:
+        dl_trained = isinstance(dl_model, dict) and dl_model.get("status") == "trained"
+        st.markdown(status_pill("DL Model", dl_trained), unsafe_allow_html=True)
+        if isinstance(dl_model, dict):
+            st.caption(f"Threshold: {dl_model.get('threshold', '—')}")
 
     st.markdown(
         """
@@ -907,20 +913,183 @@ st.markdown(
                 <div class="sentinel-subtitle">Real-time system telemetry &amp; anomaly monitoring</div>
             </div>
         </div>
-        <div class="sentinel-status-row">
+        <div class="sentinel-status-row" style="gap: 1.5rem;">
             {status_pill(f"Host: {host_name}", True)}
             {status_pill("Collector", collector_active)}
-            <div class="status-pill">Refresh · 2s</div>
-            <div class="status-pill">Mode · Live</div>
+            {status_pill("Anomaly Model", isinstance(get_json("/model/status"), dict) and get_json("/model/status").get("status") == "trained")}
+            {status_pill("DL Model", isinstance(get_json("/model/dl-status"), dict) and get_json("/model/dl-status").get("status") == "trained")}
         </div>
     </div>
     """,
     unsafe_allow_html=True,
 )
 
-overview, network, processes, anomalies, alerts, pipeline_tab = st.tabs([
-    "Overview", "Network Behavior", "Processes", "Anomaly Analysis", "Alert Center", "Pipeline Health"
+overview, network, processes, anomalies, alerts, pipeline_tab, dl_anomalies = st.tabs([
+    "Overview", "Network Behavior", "Processes", "Anomaly Analysis", "Alert Center", "Pipeline Health", "DL Anomalies"
 ])
+
+
+def zscore_anomaly(values: list[float], threshold: float = 2.5) -> tuple[bool, float, float]:
+    """
+    Detect anomalies using z-score.
+
+    Args:
+        values: List of numeric values
+        threshold: Z-score threshold for anomaly detection
+
+    Returns:
+        Tuple of (is_anomaly, z_score, mean)
+    """
+    import math
+
+    if len(values) < 2:
+        return False, 0.0, sum(values) / len(values) if values else 0.0
+
+    mean = sum(values) / len(values)
+    variance = sum((x - mean) ** 2 for x in values) / len(values)
+    std = math.sqrt(variance) if variance > 0 else 0.0
+
+    if std == 0:
+        return False, 0.0, mean
+
+    latest = values[-1]
+    z = (latest - mean) / std
+    is_anomaly = abs(z) > threshold
+
+    return is_anomaly, abs(z), mean
+
+
+def safe_text(text: str | None) -> str:
+    """
+    Escape HTML special characters in text.
+
+    Args:
+        text: Text to escape, can be None
+
+    Returns:
+        Escaped text, or 'N/A' if None
+    """
+    if text is None:
+        return "N/A"
+
+    escaped = str(text)
+    escaped = escaped.replace("&", "&")
+    escaped = escaped.replace("<", "<")
+    escaped = escaped.replace(">", ">")
+    escaped = escaped.replace('"', '"')
+    escaped = escaped.replace("'", "'")
+
+    return escaped
+
+
+def severity_badge(severity: str) -> str:
+    """
+    Generate a severity badge class string.
+
+    Args:
+        severity: Severity level (low, medium, high, critical)
+
+    Returns:
+        Badge class string
+    """
+    severity_map = {
+        'low': ('badge-low', 'LOW'),
+        'medium': ('badge-medium', 'MEDIUM'),
+        'high': ('badge-high', 'HIGH'),
+        'critical': ('badge-critical', 'CRITICAL'),
+    }
+
+    lower_sev = severity.lower()
+    if lower_sev in severity_map:
+        cls, text = severity_map[lower_sev]
+        return f"badge-{cls} {text}"
+
+    # Default for unknown severities
+    return f"badge-unknown {severity.upper()}"
+
+with overview:
+    live_overview()
+with network:
+    live_network()
+with processes:
+    live_processes()
+with anomalies:
+    live_anomalies()
+with alerts:
+    live_alerts()
+
+@st.fragment(run_every=2.0)
+def live_dl_anomalies() -> None:
+    st.markdown(
+        """
+        <div class="glass-card">
+            <div class="glass-card-header">
+                <div class="glass-card-icon">M-pM-^_M-^TM-'</div>
+                <div class="glass-card-title">Deep Learning Anomaly Detection</div>
+            </div>
+            <div class="glass-card-body">
+        """,
+        unsafe_allow_html=True,
+    )
+    dl_model = get_json("/model/dl-status")
+    if not isinstance(dl_model, dict) or dl_model.get("status") != "trained":
+        st.info("Deep learning model not yet trained. Train the autoencoder using the scripts/run_training.py script.")
+        st.markdown("</div></div>", unsafe_allow_html=True)
+        return
+
+    threshold = dl_model.get("threshold", 0.0)
+    st.caption(f"Model threshold: {threshold:.4f} (99th percentile of validation reconstruction error)")
+
+    # Get latest metrics and evaluate
+    latest = get_json("/metrics/latest")
+    if not isinstance(latest, dict):
+        st.markdown("<p>Waiting for telemetry data...</p>", unsafe_allow_html=True)
+        st.markdown("</div></div>", unsafe_allow_html=True)
+        return
+
+    # DL anomaly assessment
+    dl_score = dl_anomaly_score(latest)
+
+    col1, col2, col3 = st.columns(3)
+    with col1:
+        st.metric("CPU Usage", f"{latest.get('cpu_percent', 0):.1f}%")
+    with col2:
+        mem = float(latest.get("memory", {}).get("percent", 0) or 0)
+        st.metric("Memory Usage", f"{mem:.1f}%")
+    with col3:
+        net = latest.get("network", {})
+        sent = float(net.get("sent_bytes_per_second", 0) or 0)
+        recv = float(net.get("recv_bytes_per_second", 0) or 0)
+        bandwidth = (sent + recv) / 1048576
+        st.metric("Network Bandwidth", f"{bandwidth:.2f} MiB/s")
+
+    # DL anomaly assessment
+    if dl_score is not None:
+        rec_error = dl_score.get("reconstruction_error", 0)
+        is_anomaly = rec_error > threshold
+        if is_anomaly:
+            st.markdown(
+                '<div class="badge badge-critical">DL ANOMALY</div>',
+                unsafe_allow_html=True,
+            )
+        st.caption(f"Reconstruction error: {rec_error:.4f} > threshold: {threshold:.4f}")
+        if is_anomaly:
+            st.error(
+                f"Autoencoder detected anomaly! "
+                f"Reconstruction error ({rec_error:.4f}) exceeds threshold ({threshold:.4f}). "
+                f"This indicates the system behavior deviates from learned normal patterns."
+            )
+    else:
+        st.caption("DL anomaly computation unavailable - using statistical thresholds")
+
+    # Show recent historical anomalies
+    frame = load_history(500)
+    if not frame.empty and "synthetic_label" in frame.columns:
+        synthetic_anomalies = frame[frame["synthetic_label"] == 1]
+        st.caption(f"Historical synthetic anomalies: {len(synthetic_anomalies)} out of {len(frame)} samples")
+
+    st.markdown("</div></div>", unsafe_allow_html=True)
+
 
 with overview:
     live_overview()
@@ -934,3 +1103,67 @@ with alerts:
     live_alerts()
 with pipeline_tab:
     live_pipeline()
+    live_dl_anomalies()
+with dl_anomalies:
+    live_dl_anomalies()
+
+def zscore_anomaly(values: list[float], threshold: float = 2.0) -> tuple[bool, float, float]:
+    """Detect anomaly using z-score method.
+    
+    Returns:
+        (is_anomaly, z_score, mean)
+    """
+    import math
+    if not values or len(values) < 2:
+        return False, 0.0, 0.0
+    mean = sum(values) / len(values)
+    variance = sum((x - mean) ** 2 for x in values) / len(values)
+    std = math.sqrt(variance) if variance > 0 else 0.0
+    if std == 0:
+        return False, 0.0, mean
+    latest = values[-1] if values else 0
+    z = (latest - mean) / std
+    is_anom = abs(z) > threshold
+    return is_anom, z, mean
+
+
+def safe_text(text: str | None) -> str:
+    """Escape HTML special characters in text, return 'N/A' for None."""
+    if text is None:
+        return "N/A"
+    import html
+    return html.escape(text)
+
+
+def status_pill(text: str, is_active: bool) -> str:
+    """Create a status pill HTML element."""
+    cls = "status-pill active" if is_active else "status-pill inactive"
+    return f'<span class="{cls}">{text}</span>'
+
+
+def severity_badge(severity: str) -> str:
+    """Create a severity badge HTML element."""
+    severity = severity.lower()
+    mapping = {
+        "low": "badge-low",
+        "medium": "badge-medium",
+        "high": "badge-high",
+        "critical": "badge-critical",
+    }
+    cls = mapping.get(severity, "badge-high")
+    return f'<span class="badge-{cls}">{severity.upper()}</span>'
+
+def dl_status() -> dict[str, Any]:
+    """Get deep learning autoencoder model status from API."""
+    return get_json("/model/dl-status")
+
+
+def dl_anomaly_score(event: dict[str, Any]) -> dict[str, Any] | None:
+    """Compute DL anomaly score for a single event via API."""
+    try:
+        resp = requests.post(API_URL + "/alerts/evaluate", json={"event": event}, timeout=5)
+        if resp and resp.ok:
+            return resp.json()
+    except requests.RequestException:
+        pass
+    return None

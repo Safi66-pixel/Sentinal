@@ -11,3 +11,8 @@ fastapi>=0.116,<1
 uvicorn>=0.35,<1
 streamlit>=1.48,<2
 httpx>=0.28,<1
+
+# Dashboard
+streamlit-authenticator>=0.2.3,<1
+altair>=5.3,<6
+scipy>=1.11,<2
